@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps, ImageDraw, ImageEnhance
 
-VERSION = '1.3.0'
+VERSION = '1.7.0'
 # Provisional: a 50 um small grid interval occupies approximately 130 px
 # in a field approximately 715 px wide in the supplied unmarked photograph.
 # The UI exposes and labels this assumption; explicit calibration replaces it.
