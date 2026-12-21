@@ -13,7 +13,7 @@ class PhotoSession:
         a=self.app;r=self.records[self.active]
         r.update(rgb=a.rgb,field=a.field,objects=copy.deepcopy(a.objects),um=a.um,calibration=a.calibration,
             path=a.path,undo=copy.deepcopy(a.undo_stack),selected=a.selected,dirty=a.dirty,
-            analyzed=a.analyzed,settings_raw=(a.sensitivity.get(),a.min_size.get(),a.max_size.get()),coverage=None)
+            analyzed=a.analyzed,settings_raw=(a.sensitivity.get(),a.min_size.get(),a.max_size.get(),a.brightness.get(),a.sharpness.get()),coverage=None)
         try:r['settings']=a.settings()
         except ValueError:pass
         c=a.coverage_window
@@ -27,10 +27,16 @@ class PhotoSession:
         for i,r in enumerate(self.records):
             if r['key']==key:return i
         a=self.app
-        settings=settings or dict(sensitivity=50,min_size=2,max_size=10)
+        settings=settings or dict(sensitivity=50,min_size=2,max_size=10,brightness='1.0',sharpness='1.0')
         r=dict(key=key,path=str(path),rgb=rgb,field=field,objects=objects or [],um=a.um if um is None else um,
             calibration=calibration or a.calibration,settings=settings,
-            settings_raw=(settings['sensitivity'],str(settings['min_size']),str(settings['max_size'])),
+            settings_raw=(
+                settings['sensitivity'],
+                str(settings['min_size']),
+                str(settings['max_size']),
+                str(settings.get('brightness', '1.0')),
+                str(settings.get('sharpness', '1.0')),
+            ),
             analyzed=analyzed,dirty=False,undo=[],selected=None,coverage=None)
         self.records.append(r);self.refresh();return len(self.records)-1
 
@@ -50,7 +56,13 @@ class PhotoSession:
         a.undo_stack=copy.deepcopy(r['undo']);a.selected=r['selected'];a.dirty=r['dirty'];a.points=[]
         a.drag_start=None;a.drag_pos=None;a.field_um.set('' if a.um is None else str(a.um))
         a.region=None;a.region_selected.clear()
-        sensitivity,lo,hi=r['settings_raw'];a.sensitivity.set(sensitivity);a.min_size.set(lo);a.max_size.set(hi)
+        raw = r['settings_raw']
+        sensitivity, lo, hi = raw[:3]
+        a.sensitivity.set(sensitivity)
+        a.min_size.set(lo)
+        a.max_size.set(hi)
+        a.brightness.set(raw[3] if len(raw) > 3 else '1.0')
+        a.sharpness.set(raw[4] if len(raw) > 4 else '1.0')
         a.update_scale();a.update_table();a.root.update_idletasks();a.fit()
         c=a.coverage_window
         if c and c.exists() and r.get('coverage'):
