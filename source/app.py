@@ -198,9 +198,17 @@ class App:
         self.session.activate(index)
 
     def settings(self):
-        lo=float(self.min_size.get().replace(',','.'));hi=float(self.max_size.get().replace(',','.'))
-        if not math.isfinite(lo+hi) or not 0<lo<hi:raise ValueError('Нужны положительные границы: минимум меньше максимума.')
-        return dict(sensitivity=int(self.sensitivity.get()),min_size=lo,max_size=hi)
+        lo = float(self.min_size.get().replace(',', '.'))
+        hi = float(self.max_size.get().replace(',', '.'))
+        if not math.isfinite(lo + hi) or not 0 < lo < hi:
+            raise ValueError('Нужны положительные границы: минимум меньше максимума.')
+        return dict(
+            sensitivity=int(self.sensitivity.get()),
+            min_size=lo,
+            max_size=hi,
+            brightness=self.brightness.get(),
+            sharpness=self.sharpness.get(),
+        )
 
     def detect(self):
         if not self.editable():return
@@ -214,53 +222,92 @@ class App:
         import re
         b_str = re.findall(r"[\d.]+", self.brightness.get().replace(',', '.'))
         s_str = re.findall(r"[\d.]+", self.sharpness.get().replace(',', '.'))
-        b_vals = [float(x) for x in b_str] if b_str else [1.0]
-        s_vals = [float(x) for x in s_str] if s_str else [1.0]
+        b_vals = self._parse_enhancements(self.brightness.get())
+        s_vals = self._parse_enhancements(self.sharpness.get())
+        detect_params = dict(
+            sensitivity=settings['sensitivity'],
+            min_size=settings['min_size'],
+            max_size=settings['max_size'],
+        )
 
         def work():
             try:
                 import itertools
-                from PIL import Image, ImageEnhance
-                import numpy as np
                 results = []
-                
                 for b_val, s_val in itertools.product(b_vals, s_vals):
                     im = Image.fromarray(rgb.copy())
-                    if b_val != 1.0: im = ImageEnhance.Brightness(im).enhance(b_val)
-                    if s_val != 1.0: im = ImageEnhance.Sharpness(im).enhance(s_val)
+                    if b_val != 1.0:
+                        im = ImageEnhance.Brightness(im).enhance(b_val)
+                    if s_val != 1.0:
+                        im = ImageEnhance.Sharpness(im).enhance(s_val)
                     enh_rgb = np.array(im)
-                    objects = engine.detect(enh_rgb, field, field_um=um, **settings)
+                    objects = engine.detect(enh_rgb, field, field_um=um, **detect_params)
                     results.append(objects)
-                
+
                 if len(results) > 1:
                     avg_count = sum(len(r) for r in results) / len(results)
                     best_objects = min(results, key=lambda r: abs(len(r) - avg_count))
-                    self.events.put(('average_done', (avg_count, len(results))))
-                    self.events.put(('done', best_objects))
+                    self.events.put(('done_multi', (best_objects, avg_count, len(results))))
                 else:
                     self.events.put(('done', results[0]))
             except Exception as e:
-                self.events.put(('error',str(e)))
-        threading.Thread(target=work,daemon=True).start()
+                self.events.put(('error', str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def poll(self):
         try:
-            kind,value=self.events.get_nowait();self.busy=False;self.detect_button.configure(state='normal')
-            if kind=='batch_progress':
-                self.busy=True;self.detect_button.configure(state='disabled');self.status.set(value)
-            elif kind=='batch_done':
-                count,errors,folder=value
+            kind, value = self.events.get_nowait()
+            self.busy = False
+            self.detect_button.configure(state='normal')
+            if kind == 'batch_progress':
+                self.busy = True
+                self.detect_button.configure(state='disabled')
+                self.status.set(value)
+            elif kind == 'batch_done':
+                count, errors, folder = value
                 self.status.set(f'Серия: обработано {count} фото; ошибок {len(errors)}. Результаты: {folder}')
-                if errors:messagebox.showwarning('Серия фото','Не обработаны:\n'+'\n'.join(errors))
-            elif kind=='average_done':
-                avg_count, runs = value
+                if errors:
+                    messagebox.showwarning('Серия фото', 'Не обработаны:\n' + '\n'.join(errors))
+            elif kind == 'done_multi':
+                objects, avg_count, runs = value
+                self.objects = objects
+                self.analyzed = True
+                self.selected = None
+                self.region = None
+                self.region_selected.clear()
+                self.hide_marks.set(False)
+                self.update_table()
+                self.redraw()
+                self.status.set(f'Мульти-расчёт ({runs} проходов): среднее {avg_count:.1f}, отображено {len(objects)}.')
                 messagebox.showinfo('Мульти-расчёт', f'Выполнено проходов алгоритма: {runs}\n\nСреднее количество найденных капсул: {avg_count:.1f}')
-            elif kind=='done':
-                self.objects=value;self.analyzed=True;self.selected=None;self.region=None;self.region_selected.clear();self.hide_marks.set(False);self.update_table();self.redraw()
+            elif kind == 'done':
+                self.objects = value
+                self.analyzed = True
+                self.selected = None
+                self.region = None
+                self.region_selected.clear()
+                self.hide_marks.set(False)
+                self.update_table()
+                self.redraw()
                 self.status.set(f'Найдено {len(value)} капсул-кандидатов. Проверьте скопления и границы; исправления сохраняются в проект.')
-            else:messagebox.showerror('Распознавание',value);self.status.set('Ошибка распознавания; ручная разметка доступна.')
-        except queue.Empty:pass
-        self.root.after(100,self.poll)
+            else:
+                messagebox.showerror('Распознавание', value)
+                self.status.set('Ошибка распознавания; ручная разметка доступна.')
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll)
+
+    def _parse_enhancements(self, raw_text):
+        values = []
+        for token in raw_text.replace(',', '.').split():
+            try:
+                v = float(token)
+                if math.isfinite(v) and 0.1 <= v <= 10.0:
+                    values.append(v)
+            except ValueError:
+                continue
+        return values or [1.0]
 
     def batch(self):
         if self.busy:return
@@ -291,6 +338,20 @@ class App:
                     if digest in seen:
                         duplicates.append(Path(path).name);continue
                     field=engine.optical_field(rgb)
+                    b_val = self._parse_enhancements(settings.get('brightness', '1.0'))[0]
+                    s_val = self._parse_enhancements(settings.get('sharpness', '1.0'))[0]
+                    im = Image.fromarray(rgb.copy())
+                    if b_val != 1.0:
+                        im = ImageEnhance.Brightness(im).enhance(b_val)
+                    if s_val != 1.0:
+                        im = ImageEnhance.Sharpness(im).enhance(s_val)
+                    enh_rgb = np.array(im)
+                    objects = engine.detect(
+                        enh_rgb, field, field_um=um,
+                        sensitivity=settings['sensitivity'],
+                        min_size=settings['min_size'],
+                        max_size=settings['max_size'],
+                    )
                     objects=engine.detect(rgb,field,field_um=um,**settings)
                     stem=f'{i:03d}-{Path(path).stem}'
                     engine.save_project(destination/(stem+'.capsules'),rgb,objects,field,um,calibration,settings,path)
@@ -511,11 +572,8 @@ class App:
         if self.rgb is None:
             self.canvas.create_text(300,160,text='Откройте фотографию капсул',fill='#cbd6e2',font=('Segoe UI',18));return
         z=self.zoom;h,w=self.rgb.shape[:2]
-        import re
-        try: b = float(re.findall(r"[\d.]+", self.brightness.get().replace(',', '.'))[0])
-        except: b = 1.0
-        try: s = float(re.findall(r"[\d.]+", self.sharpness.get().replace(',', '.'))[0])
-        except: s = 1.0
+        b = self._parse_enhancements(self.brightness.get())[0]
+        s = self._parse_enhancements(self.sharpness.get())[0]
         
         # Cache the resized photo; only vector annotations change while dragging.
         if getattr(self,'photo_key',None)!=(id(self.rgb), z, b, s):
